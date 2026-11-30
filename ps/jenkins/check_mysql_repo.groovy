@@ -6,13 +6,12 @@ library changelog: false, identifier: 'lib@master', retriever: modernSCM([
 def MYSQL_REPO = 'https://github.com/mysql/mysql-server'
 def SlackChannels = ['#mysql', '#eol-dev']
 def SLACK_THREADS = 'slack-threads.json'
-def S3_PATH = 's3://percona-jenkins-artifactory/percona-server/mysql-monitor'
 def AI_JOB = 'check-mysql-repo-ai'
 def revisions = [:]
 def refresh = [:]
 def corrections = [:]
 def mapHash = ''
-def checkpoint = 'slack-threads.json,latest/*,MySQL.cve-rev,csv_state/*_no_ai.csv'
+def checkpoint = 'slack-threads.json,latest/*,MySQL.cve-rev,csv_state/*_no_ai.csv,MySQL.last'
 def threads = [:]
 def newTags = []
 def reports = [:]
@@ -139,18 +138,13 @@ pipeline {
                         if (run.result in ['SUCCESS', 'UNSTABLE', 'NOT_BUILT']) {
                             copyArtifacts projectName: env.JOB_NAME, selector: specific("${run.number}"),
                                 filter: checkpoint, optional: true, fingerprintArtifacts: false
-                            if (fileExists('slack-threads.json')) {
+                            if (fileExists('MySQL.last')) {
                                 break
                             }
                         }
                         run = run.previousBuild
                     }
                     threads = readMap(SLACK_THREADS)
-                    withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
-                            accessKeyVariable: 'AWS_ACCESS_KEY_ID', credentialsId: 'AWS_STASH',
-                            secretKeyVariable: 'AWS_SECRET_ACCESS_KEY']]) {
-                        sh "aws s3 cp --quiet ${S3_PATH}/MySQL.last MySQL.last || echo 'No S3 baseline'"
-                    }
                     seeded = !fileExists('MySQL.last')
                     sh """#!/bin/bash
                         set -eo pipefail
@@ -290,11 +284,6 @@ CSV Reports: ${BUILD_URL}artifact/"""
                     }
                     writeJSON file: 'MySQL.cve-rev', json: revisions
                     sh 'mv -f MySQL.current MySQL.last'
-                    withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
-                            accessKeyVariable: 'AWS_ACCESS_KEY_ID', credentialsId: 'AWS_STASH',
-                            secretKeyVariable: 'AWS_SECRET_ACCESS_KEY']]) {
-                        sh "aws s3 cp --quiet MySQL.last ${S3_PATH}/MySQL.last"
-                    }
                 }
             }
         }
