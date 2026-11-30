@@ -7,7 +7,12 @@ def MYSQL_REPO = 'https://github.com/mysql/mysql-server'
 def SlackChannels = ['#mysql', '#eol-dev']
 def SLACK_THREADS = 'slack-threads.json'
 def S3_PATH = 's3://percona-jenkins-artifactory/percona-server/mysql-monitor'
-def checkpoint = 'slack-threads.json,latest/*'
+def AI_JOB = 'check-mysql-repo-ai'
+def revisions = [:]
+def refresh = [:]
+def corrections = [:]
+def mapHash = ''
+def checkpoint = 'slack-threads.json,latest/*,MySQL.cve-rev,csv_state/*_no_ai.csv'
 def threads = [:]
 def newTags = []
 def reports = [:]
@@ -45,6 +50,47 @@ void generateReport(String oldTag, String newTag, String directory, boolean useM
     }
 }
 
+// Compare by patch identity so a reordered report cannot move a CVE to another row.
+@NonCPS
+Map cveColumns(String text) {
+    def lines = text.readLines()
+    def header = lines.first().split(';', -1)
+    def commit = header.findIndexOf { it.startsWith('Commit in ') }
+    def cve = header.findIndexOf { it == 'CVE' }
+    def cvss = header.findIndexOf { it == 'CVSS' }
+    if (commit < 0 || cve < 0 || cvss < 0) {
+        throw new IllegalArgumentException('Missing Commit, CVE or CVSS column')
+    }
+    def rows = [:]
+    lines.drop(1).each { line ->
+        def fields = line.split(';', -1)
+        def hash = fields[commit].split('"').find { it ==~ /[0-9a-fA-F]{7,40}/ }
+        if (!hash || rows.containsKey(hash)) {
+            throw new IllegalArgumentException("Invalid or duplicate commit: ${fields[commit]}")
+        }
+        rows[hash] = [fields[cve], fields[cvss]]
+    }
+    return rows
+}
+
+@NonCPS
+List cveColumnChanges(String previous, String current) {
+    def before = cveColumns(previous)
+    def after = cveColumns(current)
+    def changes = []
+    (before.keySet() + after.keySet()).each { hash ->
+        def old = before[hash] ?: ['', '']
+        def updated = after[hash] ?: ['', '']
+        if (old != updated) {
+            changes << "${hash}: CVE '${old[0]}' -> '${updated[0]}'; CVSS '${old[1]}' -> '${updated[1]}'"
+        }
+    }
+    if (before.size() != after.size()) {
+        changes << "row count ${before.size()} -> ${after.size()}"
+    }
+    return changes
+}
+
 pipeline {
     agent {
         label 'docker'
@@ -67,8 +113,9 @@ pipeline {
         )
     }
     triggers {
-        // Hourly every month from 2nd week to 4th week (days 8-28)
-        cron('H * 8-28 * *')
+        // Five minutes after check-oracle-cpu (minute 0). Its longest
+        // recent build is 174s, so the new bug map is archived by then.
+        cron('5 * * * *')
     }
     options {
         disableConcurrentBuilds()
@@ -134,22 +181,56 @@ pipeline {
                     }
 
                     def mapJob = params.BUG_MAP_JOB == null ? 'check-oracle-cpu' : params.BUG_MAP_JOB.trim()
-                    if (mapJob && reports) {
+                    revisions = readMap('MySQL.cve-rev')
+                    if (mapJob && (reports || revisions)) {
                         copyArtifacts projectName: mapJob, selector: lastSuccessful(),
                             filter: 'cpu-bug-cve.json', optional: reports.isEmpty(), fingerprintArtifacts: false
                         useMap = fileExists('cpu-bug-cve.json')
+                        if (useMap) {
+                            mapHash = sha256(file: 'cpu-bug-cve.json')
+                            refresh = revisions.findAll { tag, rev ->
+                                rev.hash != mapHash && !reports.containsKey(tag)
+                            }
+                        }
                     }
                 }
             }
         }
         stage('Process New Tags') {
-            when { expression { !reports.isEmpty() } }
+            when { expression { !reports.isEmpty() || !refresh.isEmpty() } }
             steps {
                 script {
                     sh "git clone --filter=blob:none ${MYSQL_REPO} mysql-server-repo"
                     load('ps/jenkins/sandbox_fetch.groovy').fetch(['check_mysql_repo.py'])
                     reports.each { tag, previous ->
                         generateReport(previous, tag, 'csv_output', useMap)
+                        if (useMap) {
+                            revisions[tag] = [old: previous, hash: mapHash]
+                            withEnv(["TAG=${tag}"]) {
+                                sh 'mkdir -p csv_state && cp "csv_output/${TAG}_no_ai.csv" csv_state/'
+                            }
+                        }
+                    }
+                    refresh.each { tag, rev ->
+                        generateReport(rev.old, tag, 'csv_refresh', true)
+                        def file = "${tag}_no_ai.csv"
+                        def previous = "csv_state/${file}"
+                        def changes = fileExists(previous)
+                            ? cveColumnChanges(readFile(previous), readFile("csv_refresh/${file}"))
+                            : ['previous CSV was not archived']
+                        if (!changes) {
+                            // Only changed tabs may reach the sheet job.
+                            revisions[tag].hash = mapHash
+                            withEnv(["REPORT_FILE=${file}"]) {
+                                sh 'mv "csv_refresh/$REPORT_FILE" csv_state/'
+                            }
+                            return
+                        }
+                        def summary = changes.take(30).join('\n')
+                        if (changes.size() > 30) {
+                            summary += "\nand ${changes.size() - 30} more"
+                        }
+                        corrections[tag] = "${tag} (${rev.old} -> ${tag})\n${summary}"
                     }
                 }
             }
@@ -157,6 +238,16 @@ pipeline {
         stage('Send Notifications') {
             steps {
                 script {
+                    corrections.each { tag, summary ->
+                        def message = "[${env.JOB_NAME}]: CVE map changed after ${tag} was already recorded.\n${summary}"
+                        echo message
+                        def saved = threads[tag]
+                        def targets = saved instanceof List && saved ? saved : SlackChannels
+                        targets.each { channel ->
+                            slackSend botUser: true, channel: channel.toString(), color: '#FFA500',
+                                message: message, failOnError: false
+                        }
+                    }
                     if (newTags) {
                         def message = """[${JOB_NAME}]: New MySQL tag(s) detected!
 Tags: ${newTags.join('\n')}
@@ -193,6 +284,11 @@ CSV Reports: ${BUILD_URL}artifact/"""
                         dir('latest') { deleteDir() }
                         sh 'mkdir -p latest && cp csv_output/*_no_ai.csv slack-threads.json latest/'
                     }
+                    if (corrections) {
+                        corrections.keySet().each { tag -> revisions[tag].hash = mapHash }
+                        sh 'mkdir -p csv_state && cp csv_refresh/*_no_ai.csv csv_state/'
+                    }
+                    writeJSON file: 'MySQL.cve-rev', json: revisions
                     sh 'mv -f MySQL.current MySQL.last'
                     withCredentials([[$class: 'AmazonWebServicesCredentialsBinding',
                             accessKeyVariable: 'AWS_ACCESS_KEY_ID', credentialsId: 'AWS_STASH',
@@ -211,6 +307,8 @@ CSV Reports: ${BUILD_URL}artifact/"""
                         text = "CSV written: ${names.join(',')}"
                     } else if (newTags) {
                         text = "New tags: ${newTags.size()}. No CSV."
+                    } else if (corrections) {
+                        text = 'CVE map changed. Refreshed recorded tag CSV.'
                     } else {
                         text = seeded ? 'Seeded tag baseline. No CSV.' : 'No new tags.'
                         if (currentBuild.currentResult == 'SUCCESS') {
@@ -226,8 +324,20 @@ CSV Reports: ${BUILD_URL}artifact/"""
     }
     post {
         always {
-            archiveArtifacts artifacts: "${checkpoint},mysql-status.txt,MySQL.newtags,csv_output/**/*.csv",
+            archiveArtifacts artifacts: "${checkpoint},mysql-status.txt,MySQL.newtags,csv_output/**/*.csv,csv_refresh/**/*.csv",
                 allowEmptyArchive: true
+            script {
+                if (currentBuild.currentResult == 'SUCCESS' && reports) {
+                    try {
+                        build job: AI_JOB, wait: false, propagate: false, quietPeriod: 60,
+                            parameters: [string(name: 'SOURCE_BUILD', value: env.BUILD_NUMBER)]
+                    } catch (InterruptedException err) {
+                        throw err
+                    } catch (Exception err) {
+                        echo "WARNING: did not start ${AI_JOB}: ${err}"
+                    }
+                }
+            }
         }
         cleanup {
             deleteDir()

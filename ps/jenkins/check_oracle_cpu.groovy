@@ -34,6 +34,10 @@ def cpuArchiveMapping(String reportPath, String bugArtifact, List names) {
     }
     def archived = remembered.join(',')
     archiveArtifacts artifacts: archived, allowEmptyArchive: true
+    // post archives the checkpoint only after this map publish, or when
+    // the poll was unchanged. An archive failure must not publish a
+    // newer checkpoint than the map.
+    env.CPU_MAP_ARCHIVED = '1'
     cpuNote([
         reportPath: reportPath,
         level: 'ok',
@@ -98,6 +102,14 @@ def cpuPollDecision(String reportPath, String manifestPath) {
 // published in an older CPU or CSPU, and the stored JSON stays small.
 def ADVISORY_COUNT = '10'
 def SLACK_CHANNEL = '#eol-dev'
+// The tag job also has its own cron at minute 5. This trigger covers a
+// run that is still going at that minute, or a manual run. Recent
+// builds finish in under 3 minutes (max 174s). Five minutes lets this
+// build finish and become the copy source before the tag job reads
+// cpu-bug-cve.json. A quiet poll does not start the tag job. The tag
+// cron already runs when there is no new advisory.
+def TAG_JOB = 'check-mysql-repo'
+def TAG_QUIET_SECONDS = 300
 
 pipeline {
     agent {
@@ -114,6 +126,12 @@ pipeline {
             choices: ['none', 'latest', 'all'],
             description: 'Also post unchanged advisories. latest is the newest report only. all posts every watched report, each in its own Slack thread.'
         )
+    }
+    triggers {
+        // Minute 0 every hour. check-mysql-repo is minute 5. H would
+        // hash a different minute for each job name, so the gap would
+        // not be five minutes.
+        cron('0 * * * *')
     }
     options {
         disableConcurrentBuilds()
@@ -161,10 +179,8 @@ pipeline {
             steps {
                 script {
                     // Newest completed build that archived the checkpoint.
-                    // post { always } stores it for every result, including
-                    // NOT_BUILT and ABORTED, when the workspace still has the
-                    // file. A build that never got that far has none, so the
-                    // walk continues.
+                    // A failed build may have acked Slack, but lastSuccessful()
+                    // cannot supply its map. Republish on the next healthy poll.
                     def run = currentBuild.previousBuild
                     while (run != null) {
                         copyArtifacts(
@@ -176,6 +192,9 @@ pipeline {
                             fingerprintArtifacts: false
                         )
                         if (fileExists(STATE)) {
+                            if (run.result in ['FAILURE', 'ABORTED']) {
+                                env.CPU_REPUBLISH = '1'
+                            }
                             break
                         }
                         run = run.previousBuild
@@ -222,7 +241,7 @@ pipeline {
                     // false/0 is the only unchanged poll. A missing comparison
                     // or an unreadable manifest still archives.
                     def unchanged = pollRc == '0' && decision.readable && !decision.degraded && decision.changed == false && decision.notify == 0
-                    if (unchanged) {
+                    if (unchanged && env.CPU_REPUBLISH != '1') {
                         env.CPU_UNCHANGED = '1'
                     } else if (!haveBugs) {
                         error 'Oracle CPU poll has no mapping to archive.'
@@ -448,20 +467,30 @@ pipeline {
                     }
                     echo "WARNING cpu status publish failed: ${err}"
                 }
-                // LogRotator keeps artifacts for the last successful build
-                // and the last stable build. ABORTED and NOT_BUILT are
-                // neither, and artifactNumToKeep 10 deletes the older
-                // copies. Archive the workspace checkpoint on every result
-                // so a later unchanged build still has the acked file.
+                // Carry the last acknowledged checkpoint through artifact rotation.
                 try {
-                    if (fileExists(STATE)) {
+                    def publishCheckpoint = env.CPU_MAP_ARCHIVED == '1' || env.CPU_UNCHANGED == '1'
+                    if (fileExists(STATE) && publishCheckpoint) {
                         archiveArtifacts artifacts: STATE, allowEmptyArchive: false
+                    } else if (fileExists(STATE)) {
+                        echo 'WARNING cpu checkpoint left unpublished because the map was not archived.'
                     }
                 } catch (Exception err) {
                     if (err instanceof InterruptedException) {
                         throw err
                     }
                     echo "WARNING cpu checkpoint archive failed: ${err}"
+                }
+                def resultForTag = currentBuild.currentResult ?: currentBuild.result ?: 'SUCCESS'
+                if (resultForTag == 'SUCCESS') {
+                    try {
+                        build job: TAG_JOB, wait: false, propagate: false, quietPeriod: TAG_QUIET_SECONDS
+                    } catch (Exception err) {
+                        if (err instanceof InterruptedException) {
+                            throw err
+                        }
+                        echo "WARNING: did not start ${TAG_JOB}: ${err}"
+                    }
                 }
             }
         }
