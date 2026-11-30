@@ -31,7 +31,7 @@ pipeline {
         )
         string(
             name: 'SOURCE_JOB',
-            defaultValue: 'check-mysql-repo',
+            defaultValue: 'mbabij-test-mysql-repo',
             description: 'Job that archived the CSV. The tag job and the AI job pass their own name.'
         )
         string(
@@ -74,7 +74,7 @@ pipeline {
                     script {
                         def sandboxFetch = load 'ps/jenkins/sandbox_fetch.groovy'
                         sandboxFetch.fetch(
-                            'https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/main/jenkins',
+                            'https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/mbabij/jenkins',
                             ['fill_eol_sheet.py']
                         )
                     }

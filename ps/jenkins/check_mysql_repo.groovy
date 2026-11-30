@@ -11,11 +11,10 @@ def ReposPathMap = [
 ]
 
 // Slack channels for notifications
-def SlackChannels = ['#mysql', '#eol-dev']
-// check-oracle-cpu is minute 0 and starts this job only when the bug
-// map changed. This cron is the scan for a new tag with no new advisory.
-def AI_JOB = 'check-mysql-repo-ai'
-def SHEET_JOB = 'check-mysql-repo-sheet'
+def SlackChannels = ['#marcinbabij-notifications']
+// Production runs this at minute 5. The testing commit does not schedule it.
+def AI_JOB = 'mbabij-test-mysql-repo-ai'
+def SHEET_JOB = 'mbabij-test-mysql-repo-sheet'
 def SLACK_THREADS = 'slack-threads.json'
 
 String tagNameOf(String url) {
@@ -52,7 +51,7 @@ pipeline {
         )
         string(
             name: 'BUG_MAP_JOB',
-            defaultValue: 'check-oracle-cpu',
+            defaultValue: 'mbabij-test-oracle-cpu',
             description: 'Jenkins job that archives cpu-bug-cve.json. Blank leaves the CVE and CVSS columns empty.'
         )
         string(
@@ -61,11 +60,7 @@ pipeline {
             description: 'Pass --limit to check_mysql_repo.py. 0 writes the full tag range. A positive number stops after that many rows.'
         )
     }
-    triggers {
-        // Five minutes after check-oracle-cpu (minute 0). Its longest
-        // recent build is 174s, so the new bug map is archived by then.
-        cron('5 * * * *')
-    }
+    // Temporary testing commit: do not schedule this job.
     options {
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '10'))
@@ -208,12 +203,12 @@ pipeline {
 
                     // mysql-sandbox is a private repo. Anonymous fetches from
                     // raw.githubusercontent.com return 404. Use a Jenkins-stored
-                    // token. main is not a pinned SHA, so each build downloads
-                    // the current script.
+                    // token. mbabij is not a pinned SHA, so each build downloads
+                    // the current script on that branch.
                     withCredentials([string(credentialsId: 'Github_Integration', variable: 'GITHUB_API_TOKEN')]) {
                         def sandboxFetch = load 'ps/jenkins/sandbox_fetch.groovy'
                         sandboxFetch.fetch(
-                            'https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/main/jenkins',
+                            'https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/mbabij/jenkins',
                             ['check_mysql_repo.py']
                         )
                     }
@@ -229,7 +224,7 @@ pipeline {
                     // existed, so use the default job.
                     def bugMapJob = params.BUG_MAP_JOB
                     if (bugMapJob == null) {
-                        bugMapJob = 'check-oracle-cpu'
+                        bugMapJob = 'mbabij-test-oracle-cpu'
                     }
                     bugMapJob = bugMapJob.trim()
                     // null means this build started before LIMIT existed.
