@@ -1,6 +1,6 @@
 // Refreshes need confirmation before the tag job can advance its CVE baseline.
 def publish(String filter, boolean waitForResult = false) {
-    def job = 'check-mysql-repo-sheet'
+    def job = 'mbabij-test-mysql-repo-sheet'
     try {
         def run = build job: job, wait: waitForResult, propagate: false, quietPeriod: 60, parameters: [
             string(name: 'SOURCE_JOB', value: env.JOB_NAME),

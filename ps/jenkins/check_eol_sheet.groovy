@@ -31,7 +31,7 @@ pipeline {
         )
         string(
             name: 'SOURCE_JOB',
-            defaultValue: 'check-mysql-repo',
+            defaultValue: 'mbabij-test-mysql-repo',
             description: 'Job that archived the CSV. The tag job and the AI job pass their own name.'
         )
         string(

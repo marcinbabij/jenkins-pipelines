@@ -5,7 +5,7 @@ def fetch(List paths) {
             sh '''
                 set +x
                 set -euf
-                base=https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/main/jenkins
+                base=https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/mbabij/jenkins
                 for path in $SANDBOX_FILES; do
                     echo "$path"
                     rm -f "$path"

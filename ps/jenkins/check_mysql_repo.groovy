@@ -4,9 +4,9 @@ library changelog: false, identifier: 'lib@master', retriever: modernSCM([
 ]) _
 
 def MYSQL_REPO = 'https://github.com/mysql/mysql-server'
-def SlackChannels = ['#mysql', '#eol-dev']
+def SlackChannels = ['#marcinbabij-notifications']
 def SLACK_THREADS = 'slack-threads.json'
-def AI_JOB = 'check-mysql-repo-ai'
+def AI_JOB = 'mbabij-test-mysql-repo-ai'
 def revisions = [:]
 def refresh = [:]
 def corrections = [:]
@@ -17,6 +17,7 @@ def newTags = []
 def reports = [:]
 def seeded = false
 def useMap = false
+def limitFlag = ''
 
 Map readMap(String path) {
     if (!fileExists(path)) {
@@ -29,14 +30,14 @@ Map readMap(String path) {
     return data
 }
 
-void generateReport(String oldTag, String newTag, String directory, boolean useMap) {
+void generateReport(String oldTag, String newTag, String directory, boolean useMap, String limit = '') {
     withEnv(["OLD_TAG=${oldTag}", "NEW_TAG=${newTag}", "OUTPUT=${directory}"]) {
         sh """
             set -e
             python3 check_mysql_repo.py -i mysql-server-repo -o "\$OUTPUT" \\
                 ${params.GENERATE_PER_COMPONENT_CSV ? '-g' : ''} \\
                 ${useMap ? '--cve-json cpu-bug-cve.json' : ''} \\
-                "\$OLD_TAG" "\$NEW_TAG"
+                ${limit} "\$OLD_TAG" "\$NEW_TAG"
             csv="\$OUTPUT/\${NEW_TAG}_no_ai.csv"
             test -s "\$csv" || { echo "ERROR: Missing or empty \$csv"; exit 1; }
             count=\$(wc -l < "\$csv")
@@ -107,14 +108,14 @@ pipeline {
         )
         string(
             name: 'BUG_MAP_JOB',
-            defaultValue: 'check-oracle-cpu',
+            defaultValue: 'mbabij-test-oracle-cpu',
             description: 'Jenkins job that archives cpu-bug-cve.json. Blank leaves the CVE and CVSS columns empty.'
         )
-    }
-    triggers {
-        // Five minutes after check-oracle-cpu (minute 0). Its longest
-        // recent build is 174s, so the new bug map is archived by then.
-        cron('5 * * * *')
+        string(
+            name: 'LIMIT',
+            defaultValue: '0',
+            description: 'Testing only. Positive limits sample each CSV without tag notifications or a checkpoint update. 0 writes the full range.'
+        )
     }
     options {
         disableConcurrentBuilds()
@@ -127,6 +128,12 @@ pipeline {
         stage('Check MySQL Repos') {
             steps {
                 script {
+                    def rows = params.LIMIT?.trim() ?: '0'
+                    if (!(rows ==~ /[0-9]+/)) {
+                        error("LIMIT must be a non-negative integer, got: ${rows}")
+                    }
+                    limitFlag = (rows ==~ /0+/) ? '' : "--limit ${rows}"
+
                     // A quiet scan is NOT_BUILT. Restore one completed checkpoint,
                     // including the last report batch for manual AI runs.
                     sh '''
@@ -134,7 +141,8 @@ pipeline {
                             latest csv_state csv_output csv_refresh cpu-bug-cve.json
                     '''
                     def run = currentBuild.previousBuild
-                    while (run != null) {
+                    // PS3 builds through #12 archived a text CVE index. Seed fresh JSON.
+                    while (run != null && run.number > 12) {
                         if (run.result in ['SUCCESS', 'UNSTABLE', 'NOT_BUILT']) {
                             copyArtifacts projectName: env.JOB_NAME, selector: specific("${run.number}"),
                                 filter: checkpoint, optional: true, fingerprintArtifacts: false
@@ -174,8 +182,8 @@ pipeline {
                         reports[pair[1]] = pair[0]
                     }
 
-                    def mapJob = params.BUG_MAP_JOB == null ? 'check-oracle-cpu' : params.BUG_MAP_JOB.trim()
-                    revisions = readMap('MySQL.cve-rev')
+                    def mapJob = params.BUG_MAP_JOB == null ? 'mbabij-test-oracle-cpu' : params.BUG_MAP_JOB.trim()
+                    revisions = limitFlag ? [:] : readMap('MySQL.cve-rev')
                     if (mapJob && (reports || revisions)) {
                         copyArtifacts projectName: mapJob, selector: lastSuccessful(),
                             filter: 'cpu-bug-cve.json', optional: reports.isEmpty(), fingerprintArtifacts: false
@@ -197,8 +205,8 @@ pipeline {
                     sh "git clone --filter=blob:none ${MYSQL_REPO} mysql-server-repo"
                     load('ps/jenkins/sandbox_fetch.groovy').fetch(['check_mysql_repo.py'])
                     reports.each { tag, previous ->
-                        generateReport(previous, tag, 'csv_output', useMap)
-                        if (useMap) {
+                        generateReport(previous, tag, 'csv_output', useMap, limitFlag)
+                        if (useMap && !limitFlag) {
                             revisions[tag] = [old: previous, hash: mapHash]
                             withEnv(["TAG=${tag}"]) {
                                 sh 'mkdir -p csv_state && cp "csv_output/${TAG}_no_ai.csv" csv_state/'
@@ -230,6 +238,7 @@ pipeline {
             }
         }
         stage('Send Notifications') {
+            when { expression { !limitFlag } }
             steps {
                 script {
                     corrections.each { tag, summary ->
@@ -273,6 +282,7 @@ CSV Reports: ${BUILD_URL}artifact/"""
             }
         }
         stage('Persist State') {
+            when { expression { !limitFlag } }
             steps {
                 script {
                     writeJSON file: SLACK_THREADS, json: threads

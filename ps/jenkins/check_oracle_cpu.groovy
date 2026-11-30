@@ -101,14 +101,9 @@ def cpuPollDecision(String reportPath, String manifestPath) {
 // Ten advisories, not five. A fix can land in a later tag for a CVE
 // published in an older CPU or CSPU, and the stored JSON stays small.
 def ADVISORY_COUNT = '10'
-def SLACK_CHANNEL = '#eol-dev'
-// The tag job also has its own cron at minute 5. This trigger covers a
-// run that is still going at that minute, or a manual run. Recent
-// builds finish in under 3 minutes (max 174s). Five minutes lets this
-// build finish and become the copy source before the tag job reads
-// cpu-bug-cve.json. A quiet poll does not start the tag job. The tag
-// cron already runs when there is no new advisory.
-def TAG_JOB = 'check-mysql-repo'
+def SLACK_CHANNEL = '#marcinbabij-notifications'
+// Let the Oracle build finish before the test tag job copies its map.
+def TAG_JOB = 'mbabij-test-mysql-repo'
 def TAG_QUIET_SECONDS = 300
 
 pipeline {
@@ -126,12 +121,6 @@ pipeline {
             choices: ['none', 'latest', 'all'],
             description: 'Also post unchanged advisories. latest is the newest report only. all posts every watched report, each in its own Slack thread.'
         )
-    }
-    triggers {
-        // Minute 0 every hour. check-mysql-repo is minute 5. H would
-        // hash a different minute for each job name, so the gap would
-        // not be five minutes.
-        cron('0 * * * *')
     }
     options {
         disableConcurrentBuilds()

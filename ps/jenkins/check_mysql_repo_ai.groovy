@@ -5,6 +5,7 @@ library changelog: false, identifier: 'lib@master', retriever: modernSCM([
 
 // A manual rerun uses the last complete report batch, even after a quiet poll.
 def threadsByTag = [:]
+def rows = '2'
 
 pipeline {
     agent {
@@ -13,7 +14,7 @@ pipeline {
     parameters {
         string(
             name: 'SOURCE_JOB',
-            defaultValue: 'check-mysql-repo',
+            defaultValue: 'mbabij-test-mysql-repo',
             description: 'Job that archived csv_output/*_no_ai.csv. Blank is not allowed.'
         )
         string(
@@ -65,8 +66,13 @@ pipeline {
         )
         choice(
             name: 'EFFORT',
-            choices: ['xhigh', 'low', 'medium', 'high', 'max'],
-            description: 'claude --effort. xhigh (extra-high) is the default. The levels are low, medium, high, xhigh, max.'
+            choices: ['low', 'medium', 'high', 'xhigh', 'max'],
+            description: 'claude --effort. Testing default is low.'
+        )
+        string(
+            name: 'LIMIT',
+            defaultValue: '2',
+            description: 'Testing only. Analyze at most this many rows per CSV. 0 analyzes every row.'
         )
     }
     options {
@@ -75,12 +81,16 @@ pipeline {
         timestamps()
         // The sheet job copies csv_ai from this build. Production mode
         // rejects that copy unless this job names the reader.
-        copyArtifactPermission('check-mysql-repo-sheet')
+        copyArtifactPermission('check-mysql-repo-sheet,mbabij-test-mysql-repo-sheet')
     }
     stages {
         stage('Fetch report') {
             steps {
                 script {
+                    rows = params.LIMIT?.trim() ?: '2'
+                    if (!(rows ==~ /[0-9]+/)) {
+                        error("LIMIT must be a non-negative integer, got: ${rows}")
+                    }
                     def number = params.SOURCE_BUILD?.trim()
                     // Select reports and their optional thread map from the same build.
                     dir('ai-in') {
@@ -124,7 +134,9 @@ pipeline {
         stage('Analyze') {
             steps {
                 script {
+                    def limitFlag = (rows ==~ /0+/) ? '' : "--limit ${rows}"
                     withEnv([
+                        "AI_LIMIT_FLAG=${limitFlag}",
                         "CLAUDE_CODE_USE_BEDROCK=1",
                         "AI_MODEL=${params.MODEL}",
                         "AI_EFFORT=${params.EFFORT}",
@@ -167,8 +179,9 @@ EOF
                                 -e MYSQL_AI_GIT_DIR=/usr/local/libexec/mysql-ai-git \\
                                 -e AI_MODEL \\
                                 -e AI_EFFORT \\
+                                -e AI_LIMIT_FLAG \\
                                 mysql-ai-review \\
-                                bash -lc 'python3 /in/check_mysql_repo_ai.py -i /mysql -o /csv_ai /in/*_no_ai.csv --model "$AI_MODEL" --effort "$AI_EFFORT"'
+                                bash -lc 'python3 /in/check_mysql_repo_ai.py -i /mysql -o /csv_ai /in/*_no_ai.csv --model "$AI_MODEL" --effort "$AI_EFFORT" $AI_LIMIT_FLAG'
                         '''
                     }
                 }
@@ -195,6 +208,7 @@ EOF
                     def message = """[${JOB_NAME} #${BUILD_NUMBER}]: AI review finished.
 Model: ${params.MODEL}
 Effort: ${params.EFFORT}
+Limit: ${rows}
 CSV:
 ${links.join('\n')}"""
                     def upload = load 'ps/jenkins/slack_upload.groovy'
