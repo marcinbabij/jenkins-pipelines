@@ -139,27 +139,13 @@ pipeline {
                 // archives cpu-state.json if it is still present, and curl -o
                 // leaves an existing file untouched when the GET fails.
                 sh "rm -rf ${STATE} ${BUGS} ${MANIFEST} ${REPORT} ${STATUS} ${POLL_RC} cpu-description.txt cpu-note.json cpu-thread.json check_oracle_cpu.py oracle_cpu tests"
-                // mysql-sandbox is a private repo. Anonymous fetches from
-                // raw.githubusercontent.com return 404. Use a Jenkins-stored
-                // token. main is not a pinned SHA, so each build downloads
-                // the current scripts.
                 script {
-                    withCredentials([string(credentialsId: 'Github_Integration', variable: 'GITHUB_API_TOKEN')]) {
-                        def sandboxFetch = load 'ps/jenkins/sandbox_fetch.groovy'
-                        sandboxFetch.fetch(
-                            'https://raw.githubusercontent.com/Percona-Lab/mysql-sandbox/main/jenkins',
-                            [
-                                'check_oracle_cpu.py',
-                                'oracle_cpu/__init__.py',
-                                'oracle_cpu/core.py',
-                                'oracle_cpu/diagnostics.py',
-                                'oracle_cpu/pipeline.py',
-                                'oracle_cpu/state.py',
-                                'tests/__init__.py',
-                                'tests/test_oracle_cpu.py',
-                            ]
-                        )
-                    }
+                    load('ps/jenkins/sandbox_fetch.groovy').fetch([
+                        'check_oracle_cpu.py', 'oracle_cpu/__init__.py',
+                        'oracle_cpu/core.py', 'oracle_cpu/diagnostics.py',
+                        'oracle_cpu/pipeline.py', 'oracle_cpu/state.py',
+                        'tests/__init__.py', 'tests/test_oracle_cpu.py',
+                    ])
                 }
             }
         }
