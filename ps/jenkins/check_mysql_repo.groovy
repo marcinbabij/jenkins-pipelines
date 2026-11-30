@@ -263,6 +263,10 @@ CSV Reports: ${BUILD_URL}artifact/"""
                         }
                         if (ids) {
                             newTags.each { url -> threads[url.tokenize('/').last()] = ids }
+                            def upload = load 'ps/jenkins/slack_upload.groovy'
+                            ids.each { id ->
+                                reports.keySet().each { tag -> upload.upload(id, "csv_output/${tag}_no_ai.csv") }
+                            }
                         }
                     }
                 }

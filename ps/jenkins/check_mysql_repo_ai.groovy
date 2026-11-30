@@ -194,12 +194,14 @@ Model: ${params.MODEL}
 Effort: ${params.EFFORT}
 CSV:
 ${links.join('\n')}"""
+                    def upload = load 'ps/jenkins/slack_upload.groovy'
                     threads.unique().each { threadId ->
                         def response = slackSend(botUser: true, channel: threadId.toString(),
                             color: '#00FF00', message: message, failOnError: false)
                         if (response == null) {
                             echo "WARNING: Slack reply failed for ${threadId}"
                         }
+                        csvs.each { name -> upload.upload(threadId.toString(), "csv_ai/${name}") }
                     }
                 }
             }
