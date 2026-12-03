@@ -282,10 +282,6 @@ CSV Reports: ${BUILD_URL}artifact/"""
                         dir('latest') { deleteDir() }
                         sh 'mkdir -p latest && cp csv_output/*_no_ai.csv slack-threads.json latest/'
                     }
-                    if (corrections) {
-                        corrections.keySet().each { tag -> revisions[tag].hash = mapHash }
-                        sh 'mkdir -p csv_state && cp csv_refresh/*_no_ai.csv csv_state/'
-                    }
                     writeJSON file: 'MySQL.cve-rev', json: revisions
                     sh 'mv -f MySQL.current MySQL.last'
                 }
@@ -328,6 +324,25 @@ CSV Reports: ${BUILD_URL}artifact/"""
                         throw err
                     } catch (Exception err) {
                         echo "WARNING: did not start ${AI_JOB}: ${err}"
+                    }
+                    load('ps/jenkins/mysql_repo_sheet_trigger.groovy').publish('csv_output/*_no_ai.csv')
+                }
+                if (currentBuild.currentResult == 'SUCCESS' && corrections) {
+                    def sheet = load 'ps/jenkins/mysql_repo_sheet_trigger.groovy'
+                    if (sheet.publish('csv_refresh/*_no_ai.csv', true)) {
+                        corrections.keySet().each { tag -> revisions[tag].hash = mapHash }
+                        // A manual sheet rerun must not undo a published correction.
+                        sh '''
+                            mkdir -p csv_state
+                            cp csv_refresh/*_no_ai.csv csv_state/
+                            for csv in csv_refresh/*_no_ai.csv; do
+                                if [ -f "latest/${csv##*/}" ]; then cp "$csv" latest/; fi
+                            done
+                        '''
+                        writeJSON file: 'MySQL.cve-rev', json: revisions
+                        archiveArtifacts artifacts: 'MySQL.cve-rev,csv_state/*_no_ai.csv,latest/*_no_ai.csv'
+                    } else {
+                        echo 'WARNING: CVE refresh pending. The next poll retries publication.'
                     }
                 }
             }

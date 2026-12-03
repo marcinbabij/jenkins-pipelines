@@ -73,6 +73,9 @@ pipeline {
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '10'))
         timestamps()
+        // The sheet job copies csv_ai from this build. Production mode
+        // rejects that copy unless this job names the reader.
+        copyArtifactPermission('check-mysql-repo-sheet')
     }
     stages {
         stage('Fetch report') {
@@ -210,6 +213,11 @@ ${links.join('\n')}"""
     post {
         always {
             archiveArtifacts artifacts: 'csv_ai/*.csv', allowEmptyArchive: true
+            script {
+                if (currentBuild.currentResult == 'SUCCESS') {
+                    load('ps/jenkins/mysql_repo_sheet_trigger.groovy').publish('csv_ai/*_ai.csv')
+                }
+            }
             sh '''
                 sudo rm -rf ./* || true
             '''
